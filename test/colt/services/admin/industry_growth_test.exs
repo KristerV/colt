@@ -187,13 +187,19 @@ defmodule Colt.Services.Admin.IndustryGrowthTest do
       assert data.nodes == %{}
     end
 
-    test "years_available reports what the market has on file", ctx do
+    test "years_available reports what's on file when there is nothing to compare", ctx do
+      seed(@programming, 2, 1_000_000, nil, ctx)
+
+      data = IndustryGrowth.load(:ee)
+
+      assert is_nil(data.market_total)
+      assert data.years_available == [{ctx.base_year, 2}]
+    end
+
+    test "years_available is skipped when there is growth to show", ctx do
       seed(@programming, 1, 1_000_000, 2_000_000, ctx)
 
-      assert IndustryGrowth.load(:ee).years_available == [
-               {ctx.latest_year, 1},
-               {ctx.base_year, 1}
-             ]
+      assert IndustryGrowth.load(:ee).years_available == []
     end
   end
 end

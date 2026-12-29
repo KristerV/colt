@@ -45,6 +45,10 @@ defmodule Colt.Services.Admin.IndustryGrowth do
   # Latest-year revenue floor for a company to be counted, in EUR.
   @min_revenue_eur 500_000
 
+  # Scans of two big tables, regularly past the default 15s when the DB's cache is
+  # cold. Load in the background, never while a page waits to render.
+  @timeout_ms 60_000
+
   # Below this many companies a node reports no growth figure.
   @min_companies 10
 
@@ -56,6 +60,9 @@ defmodule Colt.Services.Admin.IndustryGrowth do
 
   def min_revenue_eur, do: @min_revenue_eur
   def min_companies, do: @min_companies
+
+  @doc "NACE divisions that belong to a section; codes outside them aren't counted."
+  def divisions, do: Enum.map(@division_sections, &elem(&1, 0))
 
   @doc """
   The pair of years the page compares: last calendar year against the one
@@ -88,6 +95,9 @@ defmodule Colt.Services.Admin.IndustryGrowth do
 
   `total_ratio` / `median_ratio` / `share` are nil on a thin node.
   `market_total` is nil when no company in the market clears the cohort rules.
+  Only then is `years_available` filled in; otherwise it is `[]`, since counting
+  every filing costs more than the growth query itself and only the "no data"
+  state shows it.
   """
   def load(market) when is_atom(market) do
     {base_year, latest_year} = year_pair()
@@ -101,7 +111,7 @@ defmodule Colt.Services.Admin.IndustryGrowth do
       latest_year: latest_year,
       market_total: market_total,
       nodes: Map.new(node_rows, &{&1.node, metrics(&1, market_total)}),
-      years_available: years_available(market)
+      years_available: if(market_total, do: [], else: years_available(market))
     }
   end
 
@@ -194,7 +204,7 @@ defmodule Colt.Services.Admin.IndustryGrowth do
       Decimal.new(@min_revenue_eur)
     ]
 
-    %{rows: rows} = Colt.Repo.query!(sql, params)
+    %{rows: rows} = Colt.Repo.query!(sql, params, timeout: @timeout_ms)
 
     rows
     |> Enum.map(fn [g_letter, g_div, g_grp, g_class | rest] ->
@@ -237,7 +247,7 @@ defmodule Colt.Services.Admin.IndustryGrowth do
     LIMIT $2
     """
 
-    %{rows: rows} = Colt.Repo.query!(sql, [to_string(market), limit])
+    %{rows: rows} = Colt.Repo.query!(sql, [to_string(market), limit], timeout: @timeout_ms)
 
     Enum.map(rows, fn [year, count] -> {year, count} end)
   end

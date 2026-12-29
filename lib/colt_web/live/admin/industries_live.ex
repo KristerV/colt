@@ -20,7 +20,12 @@ defmodule ColtWeb.Admin.IndustriesLive do
   @default_market :ee
 
   def mount(_params, _session, socket) do
-    {:ok, socket |> assign(expanded: MapSet.new()) |> load(@default_market)}
+    {base_year, latest_year} = IndustryGrowth.year_pair()
+
+    {:ok,
+     socket
+     |> assign(expanded: MapSet.new(), base_year: base_year, latest_year: latest_year)
+     |> load(@default_market)}
   end
 
   def handle_event("market", %{"market" => value}, socket) do
@@ -43,8 +48,13 @@ defmodule ColtWeb.Admin.IndustriesLive do
   def handle_event("collapse_all", _params, socket),
     do: {:noreply, assign(socket, expanded: MapSet.new())}
 
-  defp load(socket, market),
-    do: assign(socket, market: market, data: IndustryGrowth.load(market))
+  # Seconds of DB work. `reset: true` clears the previous country's figures so
+  # they never sit under the new country's name.
+  defp load(socket, market) do
+    socket
+    |> assign(market: market)
+    |> assign_async(:growth, fn -> {:ok, %{growth: IndustryGrowth.load(market)}} end, reset: true)
+  end
 
   def render(assigns) do
     ~H"""
@@ -56,9 +66,9 @@ defmodule ColtWeb.Admin.IndustriesLive do
               Industry <em>growth</em>
             </h1>
             <p class="text-[13px] text-ink70">
-              Revenue growth per industry, {@data.base_year} → {@data.latest_year}, from filed
+              Revenue growth per industry, {@base_year} → {@latest_year}, from filed
               annual reports. A company counts only where it filed revenue in <strong>both</strong>
-              years and made at least {AdminFormat.eur_compact(IndustryGrowth.min_revenue_eur())} in {@data.latest_year} — so this is like-for-like growth of real companies, not
+              years and made at least {AdminFormat.eur_compact(IndustryGrowth.min_revenue_eur())} in {@latest_year} — so this is like-for-like growth of real companies, not
               filing churn. Expand a section to see its divisions, groups and 4-digit classes.
             </p>
           </div>
@@ -86,77 +96,111 @@ defmodule ColtWeb.Admin.IndustriesLive do
           </form>
         </div>
 
-        <.no_data :if={is_nil(@data.market_total)} data={@data} market={@market} />
-
-        <div :if={@data.market_total} class="space-y-6">
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <AdminFormat.stat
-              label="market growth"
-              value={pct(@data.market_total.total_ratio)}
-              sub={multiple_sub(@data.market_total.total_ratio, "all industries combined")}
-              class={growth_class(@data.market_total.total_ratio)}
-            />
-            <AdminFormat.stat
-              label="typical company"
-              value={pct(@data.market_total.median_ratio)}
-              sub={multiple_sub(@data.market_total.median_ratio, "median company")}
-              class={growth_class(@data.market_total.median_ratio)}
-            />
-            <AdminFormat.stat
-              label={"revenue · #{@data.latest_year}"}
-              value={AdminFormat.eur_compact(@data.market_total.latest_total)}
-              sub={"#{AdminFormat.eur_change(@data.market_total.change)} vs #{@data.base_year}"}
-            />
-            <AdminFormat.stat
-              label="companies compared"
-              value={AdminFormat.int(@data.market_total.companies)}
-              sub={"filed both #{@data.base_year} and #{@data.latest_year}"}
-            />
-          </div>
-
-          <div class="flex items-center justify-between gap-4">
-            <p class="text-[11.5px] text-ink55">
-              Sorted fastest-growing first, at every level. Industries with fewer than {IndustryGrowth.min_companies()} companies show their count but no growth —
-              too few to mean anything — and still count toward their parent.
-            </p>
-            <button
-              type="button"
-              phx-click="collapse_all"
-              class="border border-border rounded-[8px] px-3 py-1.5 text-[11px] font-semibold text-ink70 hover:bg-paperAlt cursor-pointer shrink-0"
-            >
-              Collapse all
-            </button>
-          </div>
-
-          <div
-            class="border border-border rounded-[11px] bg-card overflow-x-auto"
-            style="box-shadow:var(--shadow-card)"
-          >
-            <table class="w-full text-[13px]">
-              <thead>
-                <tr class="text-left text-[10px] font-semibold uppercase tracking-[0.06em] text-ink55 bg-paperAlt border-b border-border">
-                  <th class="px-3 py-2 min-w-[320px]">Industry</th>
-                  <th class="px-3 py-2 text-right">Growth</th>
-                  <th class="px-3 py-2 text-right">Typical company</th>
-                  <th class="px-3 py-2 text-right">Companies</th>
-                  <th class="px-3 py-2 text-right">{@data.base_year}</th>
-                  <th class="px-3 py-2 text-right">{@data.latest_year}</th>
-                  <th class="px-3 py-2 text-right">Change</th>
-                  <th class="px-3 py-2 text-right">Share</th>
-                </tr>
-              </thead>
-              <tbody>
-                <.row
-                  :for={row <- visible_rows(@data.nodes, @expanded)}
-                  row={row}
-                  expanded={@expanded}
-                />
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <.status_card :if={@growth.loading}>
+          Comparing {Markets.label(@market)} filings… this can take a while.
+        </.status_card>
+        <.status_card :if={@growth.failed}>
+          Couldn't load {Markets.label(@market)}. Reload the page to try again.
+        </.status_card>
+        <.growth
+          :if={@growth.ok?}
+          data={@growth.result}
+          market={@market}
+          expanded={@expanded}
+        />
       </div>
     </Layouts.app>
+    """
+  end
+
+  slot :inner_block, required: true
+
+  defp status_card(assigns) do
+    ~H"""
+    <div
+      class="border border-border rounded-[11px] bg-card p-6 text-[13px] text-ink70"
+      style="box-shadow:var(--shadow-card)"
+    >
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :data, :map, required: true
+  attr :market, :atom, required: true
+  attr :expanded, :any, required: true
+
+  defp growth(assigns) do
+    ~H"""
+    <.no_data :if={is_nil(@data.market_total)} data={@data} market={@market} />
+
+    <div :if={@data.market_total} class="space-y-6">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <AdminFormat.stat
+          label="market growth"
+          value={pct(@data.market_total.total_ratio)}
+          sub={multiple_sub(@data.market_total.total_ratio, "all industries combined")}
+          class={growth_class(@data.market_total.total_ratio)}
+        />
+        <AdminFormat.stat
+          label="typical company"
+          value={pct(@data.market_total.median_ratio)}
+          sub={multiple_sub(@data.market_total.median_ratio, "median company")}
+          class={growth_class(@data.market_total.median_ratio)}
+        />
+        <AdminFormat.stat
+          label={"revenue · #{@data.latest_year}"}
+          value={AdminFormat.eur_compact(@data.market_total.latest_total)}
+          sub={"#{AdminFormat.eur_change(@data.market_total.change)} vs #{@data.base_year}"}
+        />
+        <AdminFormat.stat
+          label="companies compared"
+          value={AdminFormat.int(@data.market_total.companies)}
+          sub={"filed both #{@data.base_year} and #{@data.latest_year}"}
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-4">
+        <p class="text-[11.5px] text-ink55">
+          Sorted fastest-growing first, at every level. Industries with fewer than {IndustryGrowth.min_companies()} companies show their count but no growth —
+          too few to mean anything — and still count toward their parent.
+        </p>
+        <button
+          type="button"
+          phx-click="collapse_all"
+          class="border border-border rounded-[8px] px-3 py-1.5 text-[11px] font-semibold text-ink70 hover:bg-paperAlt cursor-pointer shrink-0"
+        >
+          Collapse all
+        </button>
+      </div>
+
+      <div
+        class="border border-border rounded-[11px] bg-card overflow-x-auto"
+        style="box-shadow:var(--shadow-card)"
+      >
+        <table class="w-full text-[13px]">
+          <thead>
+            <tr class="text-left text-[10px] font-semibold uppercase tracking-[0.06em] text-ink55 bg-paperAlt border-b border-border">
+              <th class="px-3 py-2 min-w-[320px]">Industry</th>
+              <th class="px-3 py-2 text-right">Growth</th>
+              <th class="px-3 py-2 text-right">Typical company</th>
+              <th class="px-3 py-2 text-right">Companies</th>
+              <th class="px-3 py-2 text-right">{@data.base_year}</th>
+              <th class="px-3 py-2 text-right">{@data.latest_year}</th>
+              <th class="px-3 py-2 text-right">Change</th>
+              <th class="px-3 py-2 text-right">Share</th>
+            </tr>
+          </thead>
+          <tbody>
+            <.row
+              :for={row <- visible_rows(@data.nodes, @expanded)}
+              row={row}
+              expanded={@expanded}
+            />
+          </tbody>
+        </table>
+      </div>
+    </div>
     """
   end
 

@@ -11,87 +11,83 @@ defmodule ColtWeb.Admin.Summary do
 
   @cache_ms 24 * 60 * 60 * 1000
 
-  def tiles do
-    open_feedback =
+  @loading "…"
+  @failed "—"
+
+  # Everything known without touching the DB. The figures come from `load/1`,
+  # one tile at a time, so a slow or failing one can't hold up the page.
+  @tiles [
+    %{group: "Users", title: "All users", path: "/admin/clients"},
+    %{group: "Users", title: "Feedback", path: "/admin/feedback"},
+    %{group: "Users", title: "Campaigns", path: "/admin/campaigns"},
+    %{group: "Money", title: "Costs", path: "/admin/costs"},
+    %{group: "Money", title: "Contact costs", path: "/admin/contact-costs"},
+    %{group: "Demo", title: "Deck", path: "/admin/deck"},
+    %{group: "Demo", title: "A/B funnel", path: "/admin/ab"},
+    %{group: "Demo", title: "Demo leads", path: "/admin/demo-leads"},
+    %{group: "System", title: "Resources", path: "/admin/system"},
+    %{group: "System", title: "Storage", path: "/admin/storage"},
+    %{group: "System", title: "Companies", path: "/admin/countries"},
+    %{group: "System", title: "Industry growth", path: "/admin/industries"},
+    %{group: "System", title: "Tracking domain", path: "/admin/tracking-domain"},
+    %{group: "System", title: "Oban Jobs", path: "/admin/oban", external: true}
+  ]
+
+  @doc "The index's tiles, each showing a loading placeholder."
+  def tiles, do: Enum.map(@tiles, &Map.put(&1, :value, @loading))
+
+  @doc "Merges what `load/1` returned into the tile at `path`; `:failed` shows a dash."
+  def put_tile(tiles, path, :failed), do: put_tile(tiles, path, %{value: @failed})
+
+  def put_tile(tiles, path, loaded) do
+    Enum.map(tiles, fn
+      %{path: ^path} = tile -> Map.merge(tile, loaded)
+      tile -> tile
+    end)
+  end
+
+  @doc "Fetches one tile's figure: `%{value: text}`, plus `alert: true` when it needs attention."
+  def load("/admin/clients") do
+    {:ok, %{totals: totals}} = Colt.Services.Admin.ClientList.run()
+    %{value: "#{format_int(totals.users)} users · #{format_signed(totals.profit)}"}
+  end
+
+  def load("/admin/feedback") do
+    open =
       Colt.Resources.Feedback
       |> Ash.Query.for_read(:count_open)
       |> Ash.count!()
 
-    new_leads = Colt.Resources.DemoLead.count_new!(authorize?: false)
+    %{value: format_int(open) <> " open", alert: open > 0}
+  end
 
-    [
-      client_tile(),
-      %{
-        group: "Users",
-        title: "Feedback",
-        value: format_int(open_feedback) <> " open",
-        path: "/admin/feedback",
-        alert: open_feedback > 0
-      },
-      %{
-        group: "Users",
-        title: "Campaigns",
-        value: format_int(Ash.count!(Colt.Resources.Campaign, authorize?: false)) <> " total",
-        path: "/admin/campaigns"
-      },
-      %{
-        group: "Money",
-        title: "Costs",
-        value: format_money(current_month_cost()),
-        path: "/admin/costs"
-      },
-      %{
-        group: "Money",
-        title: "Contact costs",
-        value: contact_cost_summary(),
-        path: "/admin/contact-costs"
-      },
-      %{
-        group: "Demo",
-        title: "Deck",
-        value: deck_summary(),
-        path: "/admin/deck"
-      },
-      %{
-        group: "Demo",
-        title: "A/B funnel",
-        value: format_int(deck_views()) <> " views",
-        path: "/admin/ab"
-      },
-      %{
-        group: "Demo",
-        title: "Demo leads",
-        value: format_int(new_leads) <> " new",
-        path: "/admin/demo-leads",
-        alert: new_leads > 0
-      },
-      system_tile(),
-      %{
-        group: "System",
-        title: "Storage",
-        value: ColtWeb.Admin.StorageLive.total_size(),
-        path: "/admin/storage"
-      },
-      %{
-        group: "System",
-        title: "Companies",
-        value: format_approx(Colt.Resources.Company.estimated_count()),
-        path: "/admin/countries"
-      },
-      %{
-        group: "System",
-        title: "Industry growth",
-        value: industry_growth_summary(),
-        path: "/admin/industries"
-      },
-      %{
-        group: "System",
-        title: "Tracking domain",
-        value: tracking_domain_summary(),
-        path: "/admin/tracking-domain"
-      },
-      oban_tile()
-    ]
+  def load("/admin/campaigns"),
+    do: %{value: format_int(Ash.count!(Colt.Resources.Campaign, authorize?: false)) <> " total"}
+
+  def load("/admin/costs"), do: %{value: format_money(current_month_cost())}
+  def load("/admin/contact-costs"), do: %{value: contact_cost_summary()}
+  def load("/admin/deck"), do: %{value: deck_summary()}
+  def load("/admin/ab"), do: %{value: format_int(deck_views()) <> " views"}
+
+  def load("/admin/demo-leads") do
+    new = Colt.Resources.DemoLead.count_new!(authorize?: false)
+    %{value: format_int(new) <> " new", alert: new > 0}
+  end
+
+  def load("/admin/system"), do: %{value: "CPU #{cpu_pct()}% · RAM #{ram_pct()}%"}
+  def load("/admin/storage"), do: %{value: ColtWeb.Admin.StorageLive.total_size()}
+
+  def load("/admin/countries"),
+    do: %{value: format_approx(Colt.Resources.Company.estimated_count())}
+
+  def load("/admin/industries"),
+    do: %{value: cached_industry_growth(admin_summary_code_version())}
+
+  def load("/admin/tracking-domain"), do: %{value: tracking_domain_summary()}
+
+  def load("/admin/oban") do
+    discarded = discarded_count()
+    %{value: format_int(discarded) <> " discarded", alert: discarded > 0}
   end
 
   @doc "Tiles bucketed by `group:`, in the fixed category order."
@@ -103,33 +99,13 @@ defmodule ColtWeb.Admin.Summary do
     |> Enum.reject(fn {_group, tiles} -> tiles == [] end)
   end
 
-  # The tile shows the pair of years the page compares, not a computed figure:
-  # the rollup is a full scan of two years of filings, too heavy for a tile that
-  # renders on every admin page.
-  # Total revenue growth across every market's "all industries combined"
-  # figure — the same number the page's own headline tile shows, just summed
-  # over markets instead of picked for one. The underlying rollup is a full
-  # GROUPING SETS scan of two years of filings per market, too heavy to redo
-  # on every admin index load — memoized for 24h, same as ClientList.
-  defp industry_growth_summary, do: cached_industry_growth(admin_summary_code_version())
-
   defp admin_summary_code_version, do: __MODULE__.module_info(:md5)
 
+  # A scan of two years of filings, so memoized. Raises on a failed query so the failure isn't memoized.
   defmemop cached_industry_growth(_code_version), expires_in: @cache_ms do
-    totals =
-      Colt.Markets.atoms()
-      |> Enum.map(&Colt.Services.Admin.IndustryGrowth.load/1)
-      |> Enum.map(& &1.market_total)
-      |> Enum.reject(&is_nil/1)
-
-    case totals do
-      [] ->
-        "no data"
-
-      rows ->
-        base = Enum.reduce(rows, Decimal.new(0), &Decimal.add(&2, &1.base_total))
-        latest = Enum.reduce(rows, Decimal.new(0), &Decimal.add(&2, &1.latest_total))
-        growth_pct(latest, base)
+    case Colt.Resources.AnnualReport.revenue_growth_totals!() do
+      %{base_total: nil} -> "no data"
+      %{base_total: base, latest_total: latest} -> growth_pct(latest, base)
     end
   end
 
@@ -319,15 +295,6 @@ defmodule ColtWeb.Admin.Summary do
   defp active?(%{external: true}, _path), do: false
   defp active?(%{path: path}, current), do: path == current
 
-  defp system_tile do
-    %{
-      group: "System",
-      title: "Resources",
-      value: "CPU #{cpu_pct()}% · RAM #{ram_pct()}%",
-      path: "/admin/system"
-    }
-  end
-
   defp cpu_pct do
     case :cpu_sup.util() do
       {:all, busy, _, _} -> round(busy)
@@ -350,19 +317,6 @@ defmodule ColtWeb.Admin.Summary do
     else
       0
     end
-  end
-
-  defp oban_tile do
-    discarded = discarded_count()
-
-    %{
-      group: "System",
-      title: "Oban Jobs",
-      value: format_int(discarded) <> " discarded",
-      path: "/admin/oban",
-      external: true,
-      alert: discarded > 0
-    }
   end
 
   defp discarded_count do
@@ -413,19 +367,6 @@ defmodule ColtWeb.Admin.Summary do
   defp month_short(<<y::binary-size(4), "-", mm::binary-size(2)>>) do
     {:ok, date} = Date.new(String.to_integer(y), String.to_integer(mm), 1)
     Calendar.strftime(date, "%b")
-  end
-
-  # Clients and their lifetime profit now live on one page. The rollup behind it
-  # is already memoized for 24h in ClientList, so reading it here is cheap.
-  defp client_tile do
-    {:ok, %{totals: totals}} = Colt.Services.Admin.ClientList.run()
-
-    %{
-      group: "Users",
-      title: "All users",
-      value: "#{format_int(totals.users)} users · #{format_signed(totals.profit)}",
-      path: "/admin/clients"
-    }
   end
 
   defp current_ym do

@@ -57,7 +57,8 @@ defmodule ColtWeb.Admin.IndustriesLiveTest do
   test "renders every section of the tree, collapsed", %{conn: conn} do
     seed(@programming, 10, 1_000_000, 2_000_000)
 
-    {:ok, _view, html} = live(conn, ~p"/admin/industries")
+    {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    html = render_async(view, 5_000)
 
     for {_letter, title} <- Colt.Filters.IndustryLabels.sections() do
       assert html =~ title
@@ -70,7 +71,8 @@ defmodule ColtWeb.Admin.IndustriesLiveTest do
   test "shows growth as a percentage and a multiple", %{conn: conn} do
     seed(@programming, 10, 1_000_000, 3_000_000)
 
-    {:ok, _view, html} = live(conn, ~p"/admin/industries")
+    {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    html = render_async(view, 5_000)
 
     assert html =~ "+200%"
     assert html =~ "3.0×"
@@ -80,6 +82,7 @@ defmodule ColtWeb.Admin.IndustriesLiveTest do
     seed(@programming, 10, 1_000_000, 3_000_000)
 
     {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    render_async(view, 5_000)
 
     html =
       view
@@ -98,6 +101,7 @@ defmodule ColtWeb.Admin.IndustriesLiveTest do
     seed(@programming, 10, 1_000_000, 2_000_000)
 
     {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    render_async(view, 5_000)
 
     view |> element("button[phx-value-node='K']") |> render_click()
     html = view |> element("button[phx-click='collapse_all']") |> render_click()
@@ -109,6 +113,7 @@ defmodule ColtWeb.Admin.IndustriesLiveTest do
     seed(@programming, 3, 1_000_000, 30_000_000)
 
     {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    render_async(view, 5_000)
 
     html = view |> element("button[phx-value-node='K']") |> render_click()
 
@@ -120,20 +125,37 @@ defmodule ColtWeb.Admin.IndustriesLiveTest do
     seed(@programming, 10, 1_000_000, 2_000_000)
     seed(@programming, 10, 1_000_000, 5_000_000, market: :fi)
 
-    {:ok, view, html} = live(conn, ~p"/admin/industries")
+    {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    html = render_async(view, 5_000)
     assert html =~ "+100%"
 
     html = view |> form("form[phx-change='market']", %{"market" => "fi"}) |> render_change()
+    # The old country's figures are gone while the new one loads.
+    refute html =~ "+100%"
 
+    html = render_async(view, 5_000)
     assert html =~ "+400%"
   end
 
   test "says so when the compared years have nothing to compare", %{conn: conn} do
     {_base_year, latest_year} = IndustryGrowth.year_pair()
 
-    {:ok, _view, html} = live(conn, ~p"/admin/industries")
+    {:ok, view, _html} = live(conn, ~p"/admin/industries")
+    html = render_async(view, 5_000)
 
     assert html =~ "No #{latest_year} filings to compare"
+  end
+
+  test "stays up when the query fails", %{conn: conn} do
+    # Rolled back with the sandbox transaction.
+    Colt.Repo.query!("ALTER TABLE annual_reports RENAME TO annual_reports_gone")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, view, _html} = live(conn, ~p"/admin/industries")
+
+      assert render_async(view, 5_000) =~ "Couldn&#39;t load"
+      assert has_element?(view, "#industry-market")
+    end)
   end
 
   test "is admin-only", %{conn: conn} do
